@@ -162,6 +162,9 @@ public:
   /// Returns global options.
   const ClangTidyGlobalOptions &getGlobalOptions() const;
 
+  /// Returns whether the configured line filter accepts this location.
+  bool passesLineFilter(StringRef FileName, unsigned LineNumber) const;
+
   /// Returns options for \c CurrentFile.
   ///
   /// The \c CurrentFile can be changed using \c setCurrentFile.
@@ -326,7 +329,6 @@ private:
   /// according to the diagnostic kind \p DiagnosticID and the \p Location.
   void checkFilters(SourceLocation Location, unsigned DiagnosticID,
                     const SourceManager &Sources);
-  bool passesLineFilter(StringRef FileName, unsigned LineNumber) const;
 
   void forwardDiagnostic(const Diagnostic &Info);
 

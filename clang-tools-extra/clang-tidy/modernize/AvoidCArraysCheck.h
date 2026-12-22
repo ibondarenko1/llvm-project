@@ -10,6 +10,10 @@
 #define LLVM_CLANG_TOOLS_EXTRA_CLANG_TIDY_MODERNIZE_AVOIDCARRAYSCHECK_H
 
 #include "../ClangTidyCheck.h"
+#include "../NoLintDirectiveHandler.h"
+#include "../utils/IncludeInserter.h"
+#include "llvm/ADT/DenseMap.h"
+#include <optional>
 
 namespace clang::tidy::modernize {
 
@@ -22,6 +26,8 @@ public:
   AvoidCArraysCheck(StringRef Name, ClangTidyContext *Context);
   void registerMatchers(ast_matchers::MatchFinder *Finder) override;
   void check(const ast_matchers::MatchFinder::MatchResult &Result) override;
+  void registerPPCallbacks(const SourceManager &SM, Preprocessor *PP,
+                           Preprocessor *ModuleExpanderPP) override;
   void storeOptions(ClangTidyOptions::OptionMap &Opts) override;
   bool isLanguageVersionSupported(const LangOptions &LangOpts) const override {
     return LangOpts.CPlusPlus11;
@@ -31,6 +37,17 @@ public:
   }
 
 private:
+  std::optional<FixItHint> localArrayFix(const VarDecl *Var, TypeLoc TL,
+                                         ASTContext &Context);
+
+  Preprocessor *PP = nullptr;
+  SourceLocation LastInclude;
+  const FunctionDecl *LastFunction = nullptr;
+  llvm::DenseMap<const VarDecl *, bool> SubscriptOnly;
+  const ClangTidyContext &TidyContext;
+  NoLintDirectiveHandler NoLint;
+  utils::IncludeInserter Inserter;
+  const bool FixLocalArrays;
   const bool AllowStringArrays;
 };
 

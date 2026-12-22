@@ -297,7 +297,7 @@ readability/*
 | {doc}`misc-use-anonymous-namespace <misc/use-anonymous-namespace>` |  |
 | {doc}`misc-use-internal-linkage <misc/use-internal-linkage>` | Yes |
 | {doc}`modernize-avoid-bind <modernize/avoid-bind>` | Yes |
-| {doc}`modernize-avoid-c-arrays <modernize/avoid-c-arrays>` |  |
+| {doc}`modernize-avoid-c-arrays <modernize/avoid-c-arrays>` | Yes |
 | {doc}`modernize-avoid-c-style-cast <modernize/avoid-c-style-cast>` | Yes |
 | {doc}`modernize-avoid-setjmp-longjmp <modernize/avoid-setjmp-longjmp>` |  |
 | {doc}`modernize-avoid-variadic-functions <modernize/avoid-variadic-functions>` |  |
@@ -617,7 +617,7 @@ readability/*
 | {doc}`clang-analyzer-webkit.NoUncountedMemberChecker <clang-analyzer/webkit.NoUncountedMemberChecker>` | [Clang Static Analyzer webkit.NoUncountedMemberChecker](https://clang.llvm.org/docs/analyzer/checkers.html#webkit-nouncountedmemberchecker) |  |
 | {doc}`clang-analyzer-webkit.RefCntblBaseVirtualDtor <clang-analyzer/webkit.RefCntblBaseVirtualDtor>` | [Clang Static Analyzer webkit.RefCntblBaseVirtualDtor](https://clang.llvm.org/docs/analyzer/checkers.html#webkit-refcntblbasevirtualdtor) |  |
 | {doc}`clang-analyzer-webkit.UncountedLambdaCapturesChecker <clang-analyzer/webkit.UncountedLambdaCapturesChecker>` | [Clang Static Analyzer webkit.UncountedLambdaCapturesChecker](https://clang.llvm.org/docs/analyzer/checkers.html#webkit-uncountedlambdacaptureschecker) |  |
-| {doc}`cppcoreguidelines-avoid-c-arrays <cppcoreguidelines/avoid-c-arrays>` | {doc}`modernize-avoid-c-arrays <modernize/avoid-c-arrays>` |  |
+| {doc}`cppcoreguidelines-avoid-c-arrays <cppcoreguidelines/avoid-c-arrays>` | {doc}`modernize-avoid-c-arrays <modernize/avoid-c-arrays>` | Yes |
 | {doc}`cppcoreguidelines-avoid-magic-numbers <cppcoreguidelines/avoid-magic-numbers>` | {doc}`readability-magic-numbers <readability/magic-numbers>` |  |
 | {doc}`cppcoreguidelines-c-copy-assignment-signature <cppcoreguidelines/c-copy-assignment-signature>` | {doc}`misc-unconventional-assign-operator <misc/unconventional-assign-operator>` |  |
 | {doc}`cppcoreguidelines-explicit-constructor <cppcoreguidelines/explicit-constructor>` | {doc}`misc-explicit-constructor <misc/explicit-constructor>` | Yes |

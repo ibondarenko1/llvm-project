@@ -213,6 +213,25 @@ bool ClangTidyContext::shouldSuppressDiagnostic(
                                       AllowIO, EnableNoLintBlocks);
 }
 
+bool ClangTidyContext::passesLineFilter(StringRef FileName,
+                                        unsigned LineNumber) const {
+  if (getGlobalOptions().LineFilter.empty())
+    return true;
+  const std::string NormalizedFileName =
+      llvm::sys::path::convert_to_slash(FileName);
+  for (const FileFilter &Filter : getGlobalOptions().LineFilter) {
+    if (StringRef(NormalizedFileName).ends_with(Filter.Name)) {
+      if (Filter.LineRanges.empty())
+        return true;
+      return llvm::any_of(
+          Filter.LineRanges, [&](const FileFilter::LineRange &Range) {
+            return Range.first <= LineNumber && LineNumber <= Range.second;
+          });
+    }
+  }
+  return false;
+}
+
 void ClangTidyContext::setSourceManager(SourceManager *SourceMgr) {
   DiagEngine->setSourceManager(SourceMgr);
 }
@@ -477,25 +496,6 @@ void ClangTidyDiagnosticConsumer::HandleDiagnostic(
     Context.diag(Error);
 }
 
-bool ClangTidyDiagnosticConsumer::passesLineFilter(StringRef FileName,
-                                                   unsigned LineNumber) const {
-  if (Context.getGlobalOptions().LineFilter.empty())
-    return true;
-  const std::string NormalizedFileName =
-      llvm::sys::path::convert_to_slash(FileName);
-  for (const FileFilter &Filter : Context.getGlobalOptions().LineFilter) {
-    if (StringRef(NormalizedFileName).ends_with(Filter.Name)) {
-      if (Filter.LineRanges.empty())
-        return true;
-      return llvm::any_of(
-          Filter.LineRanges, [&](const FileFilter::LineRange &Range) {
-            return Range.first <= LineNumber && LineNumber <= Range.second;
-          });
-    }
-  }
-  return false;
-}
-
 void ClangTidyDiagnosticConsumer::forwardDiagnostic(const Diagnostic &Info) {
   // Acquire a diagnostic ID also in the external diagnostics engine.
   const auto DiagLevelAndFormatString =
@@ -613,8 +613,8 @@ void ClangTidyDiagnosticConsumer::checkFilters(SourceLocation Location,
                                 !getExcludeHeaderFilter()->match(FileName));
 
   const unsigned LineNumber = Sources.getExpansionLineNumber(Location);
-  LastErrorPassesLineFilter =
-      LastErrorPassesLineFilter || passesLineFilter(FileName, LineNumber);
+  LastErrorPassesLineFilter = LastErrorPassesLineFilter ||
+                              Context.passesLineFilter(FileName, LineNumber);
 }
 
 llvm::Regex *ClangTidyDiagnosticConsumer::getHeaderFilter() {

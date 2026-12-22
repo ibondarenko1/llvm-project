@@ -363,6 +363,11 @@ infrastructure are described first, followed by tool-specific sections.
   crash while using it with {program}`clangd` when the initializer of a
   variable is defined in an included file.
 
+- Added the opt-in {option}`FixLocalArrays` option to the
+  {doc}`modernize-avoid-c-arrays <clang-tidy/checks/modernize/avoid-c-arrays>`
+  check. In C++17 and later it can replace local `int` arrays used only
+  for subscripting with `std::array` and insert the required header.
+
 - Fixed false positive in {doc}`modernize-make-unique
   <clang-tidy/checks/modernize/make-unique>` in presence of private, protected
   or deleted destructor.

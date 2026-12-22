@@ -11,8 +11,7 @@ Finds C-style array types and recommend to use `std::array<>` /
 For parameters of incomplete C-style array type, it would be better to
 use `std::span` / `gsl::span` as replacement.
 
-However, fix-it are potentially dangerous in header files and are therefore not
-emitted right now.
+By default the check only diagnoses C arrays.
 
 ```c++
 int a[] = {1, 2}; // warning: do not declare C-style arrays, use 'std::array' instead
@@ -72,3 +71,35 @@ const char name[] = "Some name";
 ```
 Default is `false`.
 ````
+
+````{option} FixLocalArrays
+When set to `true` in C++17 or later, replace eligible local arrays with
+`::std::array` and insert `#include <array>` if needed. Default is `false`.
+
+```c++
+int read() {
+  int values[3] = {1, 2, 3};
+  // becomes: ::std::array<int, 3> values = {1, 2, 3};
+  return values[1];
+}
+```
+
+The declaration must be written as `int name[N]` with a positive decimal
+bound and a flat braced initializer. The array must be the only variable
+in the declaration and have automatic storage duration. The check keeps
+the original initializer.
+
+The array must be used at least once, always as the left operand of a
+subscript. Passing the array to a function, taking the address of a
+subscript or applying `sizeof` to the array prevents the fix.
+
+The check only offers fixes in the main source file after its last
+include. It skips headers, named modules, templates, `constexpr`
+functions and functions containing lambdas. It also skips declarations
+where `std` or `array` is a macro.
+````
+
+```{option} IncludeStyle
+Specifies the order of inserted headers. Supported styles are `llvm`,
+`google` and `google-objc`. Default is `llvm`.
+```

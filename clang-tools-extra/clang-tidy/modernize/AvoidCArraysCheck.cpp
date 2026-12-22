@@ -7,9 +7,23 @@
 //===----------------------------------------------------------------------===//
 
 #include "AvoidCArraysCheck.h"
+#include "../utils/FileExtensionsUtils.h"
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
+#include "clang/AST/Expr.h"
+#include "clang/AST/ParentMapContext.h"
+#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/AST/TypeLoc.h"
 #include "clang/ASTMatchers/ASTMatchFinder.h"
 #include "clang/ASTMatchers/ASTMatchers.h"
+#include "clang/Lex/Lexer.h"
+#include "clang/Lex/PPCallbacks.h"
+#include "clang/Lex/Preprocessor.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringExtras.h"
+#include <memory>
+#include <optional>
+#include <string>
 
 using namespace clang::ast_matchers;
 
@@ -81,13 +95,174 @@ AST_MATCHER(TypeLoc, isWithinImplicitTemplateInstantiation) {
   return false;
 }
 
+// An include below the declaration could cause the inserter to choose a
+// position after the first use, or to find an existing but not yet visible
+// <array>. Only offer fixes after the last include in the main file.
+class MainFileIncludes : public PPCallbacks {
+  const SourceManager &SM;
+  SourceLocation &LastInclude;
+
+public:
+  MainFileIncludes(const SourceManager &SM, SourceLocation &LastInclude)
+      : SM(SM), LastInclude(LastInclude) {}
+
+  void InclusionDirective(SourceLocation Loc, const Token &, StringRef, bool,
+                          CharSourceRange, OptionalFileEntryRef, StringRef,
+                          StringRef, const Module *, bool,
+                          SrcMgr::CharacteristicKind) override {
+    if (SM.isWrittenInMainFile(Loc))
+      LastInclude = Loc;
+  }
+};
+
+// Only subscripting with the array on the left has the same syntax for
+// std::array. All other uses, including decay at call sites, veto the fix.
+class LocalArrayUses : public RecursiveASTVisitor<LocalArrayUses> {
+  llvm::DenseMap<const VarDecl *, bool> &SubscriptOnly;
+  llvm::SmallPtrSet<const DeclRefExpr *, 8> Allowed;
+
+public:
+  explicit LocalArrayUses(llvm::DenseMap<const VarDecl *, bool> &SubscriptOnly)
+      : SubscriptOnly(SubscriptOnly) {}
+
+  // Taking the address of a subscript can be used to form an end pointer.
+  // std::array::operator[] requires an index strictly below the size.
+  bool VisitUnaryOperator(UnaryOperator *Op) {
+    if (Op->getOpcode() != UO_AddrOf)
+      return true;
+    const auto *Sub =
+        dyn_cast<ArraySubscriptExpr>(Op->getSubExpr()->IgnoreParens());
+    if (!Sub)
+      return true;
+    const auto *Ref =
+        dyn_cast<DeclRefExpr>(Sub->getLHS()->IgnoreParenImpCasts());
+    if (const auto *Var = Ref ? dyn_cast<VarDecl>(Ref->getDecl()) : nullptr)
+      SubscriptOnly[Var] = false;
+    return true;
+  }
+
+  bool VisitArraySubscriptExpr(ArraySubscriptExpr *Sub) {
+    const auto *Ref =
+        dyn_cast<DeclRefExpr>(Sub->getLHS()->IgnoreParenImpCasts());
+    if (Ref && !Ref->getExprLoc().isMacroID() &&
+        !Sub->getRBracketLoc().isMacroID())
+      Allowed.insert(Ref);
+    return true;
+  }
+
+  bool VisitDeclRefExpr(DeclRefExpr *Ref) {
+    const auto *Var = dyn_cast<VarDecl>(Ref->getDecl());
+    if (!Var || !Var->getType()->isArrayType())
+      return true;
+    // A use outside a subscript vetoes the fix regardless of traversal order.
+    if (Allowed.contains(Ref))
+      SubscriptOnly.try_emplace(Var, true);
+    else
+      SubscriptOnly[Var] = false;
+    return true;
+  }
+
+  // Do not change capture types, even for a use in an unevaluated context.
+  bool TraverseLambdaExpr(LambdaExpr *) { return false; }
+};
+
 } // namespace
 
+std::optional<FixItHint> AvoidCArraysCheck::localArrayFix(const VarDecl *Var,
+                                                          TypeLoc TL,
+                                                          ASTContext &Context) {
+  const auto &SM = Context.getSourceManager();
+  if (!Var || !PP || !Context.getLangOpts().CPlusPlus17 ||
+      Context.getCurrentNamedModule() || !Var->hasLocalStorage() ||
+      Var->getStorageClass() != SC_None || Var->isConstexpr() ||
+      Var->hasAttrs() || !Var->getIdentifier() ||
+      !SM.isWrittenInMainFile(Var->getBeginLoc()) ||
+      Var->getBeginLoc().isMacroID() || Var->getLocation().isMacroID())
+    return std::nullopt;
+
+  const SourceLocation Begin = Var->getBeginLoc();
+  if (utils::isExpansionLocInHeaderFile(Begin, SM, getHeaderFileExtensions()) ||
+      (LastInclude.isValid() &&
+       SM.isBeforeInTranslationUnit(Begin, LastInclude)) ||
+      PP->getMacroDefinitionAtLoc(PP->getIdentifierInfo("std"), Begin) ||
+      PP->getMacroDefinitionAtLoc(PP->getIdentifierInfo("array"), Begin))
+    return std::nullopt;
+
+  const auto *Func = dyn_cast<FunctionDecl>(Var->getDeclContext());
+  if (!Func || !Func->hasBody() || Func->isTemplated() || Func->isConstexpr())
+    return std::nullopt;
+
+  auto Parents = Context.getParents(*Var);
+  const auto *Statement =
+      Parents.size() == 1 ? Parents[0].get<DeclStmt>() : nullptr;
+  if (!Statement || !Statement->isSingleDecl())
+    return std::nullopt;
+
+  auto Array = TL.getAs<ConstantArrayTypeLoc>();
+  if (!Array || Array.getRBracketLoc().isInvalid() ||
+      Array.getRBracketLoc().isMacroID() || !Array.getSizeExpr() ||
+      !isa<IntegerLiteral>(Array.getSizeExpr()) ||
+      Array.getSizeExpr()->getBeginLoc().isMacroID())
+    return std::nullopt;
+
+  const auto *Ty = Array.getTypePtr();
+  const auto *Init = dyn_cast_or_null<InitListExpr>(Var->getInit());
+  if (!Ty->getElementType()->isSpecificBuiltinType(BuiltinType::Int) ||
+      Ty->getElementType().hasQualifiers() || Ty->getSize().isZero() || !Init ||
+      Init->getBeginLoc().isMacroID())
+    return std::nullopt;
+
+  // Braces around a scalar may initialize the whole backing array instead.
+  if (const auto *Written = Init->getSyntacticForm())
+    Init = Written;
+  for (const Expr *Element : Init->inits())
+    if (isa<InitListExpr, DesignatedInitExpr>(Element))
+      return std::nullopt;
+
+  // Never drop comments or rewrite a macro, typedef or compound declarator.
+  const std::string N = llvm::toString(Ty->getSize(), 10, false);
+  const std::string Name = Var->getNameAsString();
+  const auto Range = CharSourceRange::getTokenRange(Var->getBeginLoc(),
+                                                    Array.getRBracketLoc());
+  if (Lexer::getSourceText(Range, SM, Context.getLangOpts()) !=
+      "int " + Name + "[" + N + "]")
+    return std::nullopt;
+
+  // Gather uses once for all arrays in the function. An interrupted traversal
+  // cannot establish that every reference is a subscript.
+  if (Func != LastFunction) {
+    LastFunction = Func;
+    SubscriptOnly.clear();
+    if (!LocalArrayUses(SubscriptOnly).TraverseStmt(Func->getBody()))
+      SubscriptOnly.clear();
+  }
+  if (!SubscriptOnly.lookup(Var))
+    return std::nullopt;
+  return FixItHint::CreateReplacement(Range,
+                                      "::std::array<int, " + N + "> " + Name);
+}
+
 AvoidCArraysCheck::AvoidCArraysCheck(StringRef Name, ClangTidyContext *Context)
-    : ClangTidyCheck(Name, Context),
+    : ClangTidyCheck(Name, Context), TidyContext(*Context),
+      Inserter(Options.getLocalOrGlobal("IncludeStyle",
+                                        utils::IncludeSorter::IS_LLVM),
+               areDiagsSelfContained()),
+      FixLocalArrays(Options.get("FixLocalArrays", false)),
       AllowStringArrays(Options.get("AllowStringArrays", false)) {}
 
+void AvoidCArraysCheck::registerPPCallbacks(const SourceManager &SM,
+                                            Preprocessor *MainPP,
+                                            Preprocessor *) {
+  if (!FixLocalArrays)
+    return;
+  PP = MainPP;
+  PP->addPPCallbacks(std::make_unique<MainFileIncludes>(SM, LastInclude));
+  Inserter.registerPreprocessor(PP);
+}
+
 void AvoidCArraysCheck::storeOptions(ClangTidyOptions::OptionMap &Opts) {
+  Options.store(Opts, "FixLocalArrays", FixLocalArrays);
+  Options.store(Opts, "IncludeStyle", Inserter.getStyle());
   Options.store(Opts, "AllowStringArrays", AllowStringArrays);
 }
 
@@ -103,7 +278,7 @@ void AvoidCArraysCheck::registerMatchers(MatchFinder *Finder) {
 
   Finder->addMatcher(
       typeLoc(hasValidBeginLoc(), hasType(arrayType()),
-              optionally(hasParent(parmVarDecl().bind("param_decl"))),
+              optionally(hasParent(varDecl().bind("array_var"))),
               unless(anyOf(hasParent(parmVarDecl(isArgvOfMain())),
                            hasParent(varDecl(isExternC())),
                            hasParent(fieldDecl(
@@ -132,8 +307,8 @@ void AvoidCArraysCheck::check(const MatchFinder::MatchResult &Result) {
 
   assert(!ArrayTypeLoc.isNull());
 
-  const bool IsInParam =
-      Result.Nodes.getNodeAs<ParmVarDecl>("param_decl") != nullptr;
+  const auto *Var = Result.Nodes.getNodeAs<VarDecl>("array_var");
+  const bool IsInParam = isa_and_nonnull<ParmVarDecl>(Var);
   const bool IsVLA = ArrayTypeLoc.getTypePtr()->isVariableArrayType();
   enum class RecommendType { Array, Vector, Span };
   SmallVector<const char *> RecommendTypes{};
@@ -152,10 +327,35 @@ void AvoidCArraysCheck::check(const MatchFinder::MatchResult &Result) {
     RecommendTypes.push_back("'std::array'");
   }
 
-  diag(ArrayTypeLoc.getBeginLoc(),
-       "do not declare %select{C-style|C VLA}0 arrays, use %1 instead")
-      << IsVLA << llvm::join(RecommendTypes, " or ")
-      << ArrayTypeLoc.getSourceRange();
+  auto Warn =
+      diag(ArrayTypeLoc.getBeginLoc(),
+           "do not declare %select{C-style|C VLA}0 arrays, use %1 instead");
+  Warn << IsVLA << llvm::join(RecommendTypes, " or ")
+       << ArrayTypeLoc.getSourceRange();
+  if (!FixLocalArrays || IsInParam || IsVLA)
+    return;
+  auto Fix = localArrayFix(Var, ArrayTypeLoc, *Result.Context);
+  if (!Fix)
+    return;
+
+  // An ignored warning must not consume the only include insertion. Use a
+  // separate NOLINT cache so the consumer still reports malformed directives.
+  if (!areDiagsSelfContained()) {
+    const auto &SM = *Result.SourceManager;
+    const auto File = SM.getFileEntryRefForID(SM.getMainFileID());
+    if (File && !TidyContext.passesLineFilter(
+                    File->getName(),
+                    SM.getExpansionLineNumber(ArrayTypeLoc.getBeginLoc())))
+      return;
+    SmallVector<tooling::Diagnostic, 1> Errors;
+    if (NoLint.shouldSuppress(
+            DiagnosticsEngine::Warning,
+            Diagnostic(&Result.Context->getDiagnostics(), Warn), getID(),
+            Errors, /*AllowIO=*/false,
+            /*EnableNoLintBlocks=*/true))
+      return;
+  }
+  Warn << *Fix << Inserter.createMainFileIncludeInsertion("<array>");
 }
 
 } // namespace clang::tidy::modernize
