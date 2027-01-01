@@ -19,6 +19,8 @@
 #include <string_view>
 #include <utility>
 
+#include "MoveOnly.h"
+#include "double_move_tracker.h"
 #include "test_iterators.h"
 #include "test_range.h"
 
@@ -235,6 +237,20 @@ constexpr bool test() {
     std::same_as<Result> decltype(auto) result = repeat | std::views::drop(3);
     static_assert(!std::ranges::sized_range<Result>);
     static_assert(std::same_as<std::unreachable_sentinel_t, decltype(result.end())>);
+  }
+
+  // Adapting an lvalue must leave its value available for a later move.
+  {
+    auto source = std::views::repeat(support::double_move_tracker{}, 8);
+    (void)(source | std::views::drop(3));
+    (void)(std::move(source) | std::views::drop(3));
+  }
+
+  // A temporary repeat_view can transfer a move-only value to the resulting view.
+  {
+    auto result = std::views::repeat(MoveOnly(42), 8) | std::views::drop(3);
+    assert(result.size() == 5);
+    assert((*result.begin()).get() == 42);
   }
 #endif
 
